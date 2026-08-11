@@ -1,0 +1,53 @@
+#!/bin/sh
+
+# Package directories
+PKG_DIR="/var/packages/remote-bridge-piconet"
+BIN="${PKG_DIR}/target/bin/remote-bridge-piconet"
+CONF="${PKG_DIR}/target/etc/bridge.cfg"
+PID_FILE="/var/run/remote-bridge-piconet.pid"
+LOG_FILE="/var/log/remote-bridge-piconet.log"
+
+case "$1" in
+	start)
+		if [ -f "$PID_FILE" ] && kill -0 $(cat "$PID_FILE") 2>/dev/null; then
+			echo "Remote bridge is already running"
+			exit 0
+		fi
+		echo "Starting Remote bridge..."
+		# Run in background and save PID
+		"${BIN}" -config "${CONF}" >> "${LOG_FILE}" 2>&1 &
+		echo $! > "$PID_FILE"
+		exit 0
+		;;
+	stop)
+		if [ -f "$PID_FILE" ]; then
+			PID=$(cat "$PID_FILE")
+			echo "Stopping Remote bridge (PID $PID)..."
+			kill "$PID"
+			rm -f "$PID_FILE"
+			exit 0
+		else
+			echo "Remote bridge is not running"
+			exit 1
+		fi
+		;;
+	status)
+		if [ -f "$PID_FILE" ] && kill -0 $(cat "$PID_FILE") 2>/dev/null; then
+			echo "Remote bridge is running"
+			exit 0
+		else
+			echo "Remote bridge is stopped"
+			exit 3
+		fi
+		;;
+	log)
+		if [ -f "${LOG_FILE}" ]; then
+			echo "${LOG_FILE}"
+		fi
+		exit 0
+		;;
+	*)
+		echo "Usage: $0 {start|stop|status|log}"
+		exit 1
+		;;
+esac

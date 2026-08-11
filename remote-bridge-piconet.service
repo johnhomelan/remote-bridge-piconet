@@ -1,0 +1,12 @@
+[Unit]
+Description=Go Piconet Remote Econet Bridge
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/remote-bridge-piconet -config /etc/remote-bridge-piconet/bridge.cfg
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,69 @@
+package config
+
+import (
+	"os"
+	"testing"
+)
+
+func TestParseConfig(t *testing.T) {
+	content := `
+# Sample bridge configuration
+piconet_device = /dev/ttyACM0
+piconet_baud = 115200
+local_net = 1
+bridge_station = 128
+piconet_mode = LISTEN
+
+server 9999 secret123 1,2
+client 192.168.1.50:9999 secret456 3,4
+`
+	tmpfile, err := os.CreateTemp("", "bridge_test*.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpfile.Name())
+
+	if _, err := tmpfile.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	tmpfile.Close()
+
+	cfg, err := ParseConfig(tmpfile.Name())
+	if err != nil {
+		t.Fatalf("Failed to parse config: %v", err)
+	}
+
+	if cfg.PiconetDevice != "/dev/ttyACM0" {
+		t.Errorf("Expected piconet_device /dev/ttyACM0, got %s", cfg.PiconetDevice)
+	}
+	if cfg.PiconetBaud != 115200 {
+		t.Errorf("Expected piconet_baud 115200, got %d", cfg.PiconetBaud)
+	}
+	if cfg.LocalNet != 1 {
+		t.Errorf("Expected local_net 1, got %d", cfg.LocalNet)
+	}
+	if cfg.BridgeStation != 128 {
+		t.Errorf("Expected bridge_station 128, got %d", cfg.BridgeStation)
+	}
+	if cfg.PiconetMode != "LISTEN" {
+		t.Errorf("Expected piconet_mode LISTEN, got %s", cfg.PiconetMode)
+	}
+
+	if len(cfg.Servers) != 1 {
+		t.Errorf("Expected 1 server, got %d", len(cfg.Servers))
+	} else {
+		s := cfg.Servers[0]
+		if s.Port != 9999 || s.Secret != "secret123" || len(s.MyNetworks) != 2 || s.MyNetworks[0] != 1 || s.MyNetworks[1] != 2 {
+			t.Errorf("Unexpected server config: %+v", s)
+		}
+	}
+
+	if len(cfg.Clients) != 1 {
+		t.Errorf("Expected 1 client, got %d", len(cfg.Clients))
+	} else {
+		c := cfg.Clients[0]
+		if c.Host != "192.168.1.50" || c.Port != 9999 || c.Secret != "secret456" || len(c.MyNetworks) != 2 || c.MyNetworks[0] != 3 || c.MyNetworks[1] != 4 {
+			t.Errorf("Unexpected client config: %+v", c)
+		}
+	}
+}
