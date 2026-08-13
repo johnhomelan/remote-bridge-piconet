@@ -1,8 +1,16 @@
 # Go Piconet Remote Econet Bridge
 
-This repository contains an implementation of a Remote Econet Bridge that connects a physical Econet network (via a **Piconet USB-serial device**) to remote subnets using the TCP-based **Remote Bridge Protocol (Version 1.0)**.
+This repository contains an implementation of a Remote Econet Bridge that connects a physical Econet network (via a **Piconet USB-serial device**) to remote subnets using the TCP-based **Remote Bridge Protocol**, negotiating up to **Version 1.1**.
 
 Unlike the AUN bridge which maps IP subnets to virtual nodes, this bridge works directly with real Acorn hardware, translating and routing physical wire-level Econet packets over the Internet to other remote AUN or Piconet bridges.
+
+## Related projects
+
+The Remote Bridge Protocol's wire-level implementation (TCP handshake, version negotiation, `SEND`/`ACK` framing, `PING`/`PONG` heartbeat) lives in a separate shared module, [johnhomelan/remote-bridge-protocol](https://github.com/johnhomelan/remote-bridge-protocol), which this bridge depends on rather than implementing itself. That module is the reconciled, canonical version of code that used to be copied independently into each of the three Remote Bridge Protocol implementations below; this repo's `bridge/router.go` is the Piconet-specific part that remains local.
+
+Other implementations speaking the same protocol:
+* [johnhomelan/remote-bridge-aun](https://github.com/johnhomelan/remote-bridge-aun) — bridges AUN-over-UDP clients using an IP-subnet routing model.
+* [johnhomelan/remote-bridge-pieconet](https://github.com/johnhomelan/remote-bridge-pieconet) — a gateway linking PiEconetBridge's own UDP trunk protocol to the Remote Bridge Protocol, with NAT for colliding network numbers.
 
 ---
 
@@ -33,11 +41,12 @@ When a physical Econet frame is successfully captured, the board transmits it to
 When a `SEND` message is received from a remote TCP bridge, it is routed to `OnRemotePacket`:
 1.  **Translating to Serial `TX` Command:** The bridge decodes the message, extracts the payload, and serializes it into a Piconet command:
     ```
-    TX <dst_stn> <dst_net> <flags> <port> <payload_base64>
+    TX <dst_stn> <dst_net> <flags> <port> <payload_base64> <src_stn> <src_net>
     ```
+    `src_stn`/`src_net` are the packet's *true* remote origin, as reported by the remote bridge in the `SEND` message — **not** this bridge's own configured station. This overrides the source address the Piconet board would otherwise stamp on the outgoing frame (its own configured `SET_STATION` value and network `0`) for this transmission only, so a physical station on our local Econet sees the packet as coming from where it actually originated, not from the bridge itself. See [Piconet Firmware Requirement](#piconet-firmware-requirement) below.
 2.  **Synchronous Command Execution:** To prevent command interleaving and serial line garbling, all serial transmissions are wrapped in a mutex (`serialMu`). The router writes the `TX` command to the serial port and waits on a synchronized channel for the board to reply with `TX_RESULT`.
 3.  **Physical 4-way Handshake:** The board's firmware transmits a physical "scout" frame, waits for the target receiver to respond with a "scout ACK", transmits the "data" frame, and waits for the final "data ACK".
-4.  **Hardware-Level ACKs & Reliability:** Because the physical ADF10/ADLC hardware handshakes with the receiver directly on the wire, link-layer delivery is guaranteed once a `TX_RESULT OK` is received. Unlike AUN UDP links, there is no need for software sequence numbers or deduplication logic for incoming traffic, as duplicate frames are naturally rejected by standard physical-layer Econet flow control.
+4.  **Hardware-Level ACKs & Reliability:** Because the physical ADF10/ADLC hardware handshakes with the receiver directly on the wire, link-layer delivery is guaranteed once a `TX_RESULT OK` is received. Unlike AUN UDP links, there is no need for software sequence numbers or deduplication logic to protect against a frame being physically duplicated on the wire. This is about *physical link-layer* reliability only, though — it doesn't cover a station retrying an entire transaction because its own protocol timeout fired (e.g. because the *remote* bridge link is slow or briefly down). See [Outage Buffering, Retry Deduplication, and Connection Liveness](#5-outage-buffering-retry-deduplication-and-connection-liveness) below for how that case is handled in software.
 
 ---
 
@@ -56,6 +65,44 @@ If a local transmission fails (e.g., the target physical machine is offline or t
 
 ---
 
+### 5. Outage Buffering, Retry Deduplication, and Connection Liveness
+
+The Remote Bridge Protocol TCP link between two bridges can go down (the remote process restarts, the network blips) or go silently dead (a pulled cable, a firewall dropping state without sending a `FIN`/`RST`). Three cooperating mechanisms handle this:
+
+*   **Connection Liveness (Heartbeat):** Both ends of an established connection exchange a `PING`/`PONG` heartbeat every 3 seconds. If no line of any kind — `SEND`, `ACK`, `PING`, or `PONG` — has been received from the peer for 10 seconds, the connection is treated as dead and closed, which in turn triggers the client's reconnect loop. This detects a silently dead peer proactively, instead of waiting for a TCP read/write syscall to eventually fail. `PING`/`PONG` is gated on the connection having negotiated protocol **1.1** or higher (see [Protocol 1.1: Version Negotiation and the ACK Message](#6-protocol-11-version-negotiation-and-the-ack-message) below) — a 1.0-only peer never receives one, so it can't be mistaken for a dead connection just because it doesn't understand the extension.
+*   **Outage Buffering:** When a local Econet frame is destined for a network whose remote bridge connection is currently down, it is *not* dropped immediately. Instead it is held in a short-lived per-network buffer for up to `remote_buffer_seconds` (default 10s, configurable — see below). The buffer is keyed by network number rather than by the underlying TCP connection, so it survives a reconnect (which always establishes a brand-new connection) — once the same network re-registers a route, any packets still within the window are delivered in the order they arrived. Packets older than the window when the route comes back are dropped rather than delivered late, since a stale reply is generally worse than none. Broadcasts are excluded from buffering: they are inherently best-effort and fan out to every connected bridge at once, so there is no single "down network" to hold them for.
+*   **Retry Deduplication:** A local Econet station may retry an entire transaction if it doesn't get a reply within its own protocol timeout — independent of whether the physical link or the remote bridge link ever actually dropped anything. To avoid delivering the same logical request twice, packets are deduplicated on `(dest network, dest station, source network, source station, port, control byte)` — the control byte is treated as the closest equivalent of a sequence number for this purpose. The payload itself is **not** part of the key, so a retry with different payload bytes still supersedes the earlier attempt rather than being treated as unrelated. Behavior differs depending on whether the destination network's route is currently up or down:
+    *   **Route down (buffering):** a retry replaces the currently-held packet for that key and moves to the end of the buffer, refreshing its position and TTL.
+    *   **Route up (normal operation):** an exact retry arriving within the same window is suppressed — not forwarded a second time — rather than being buffered.
+
+Configure the buffering/dedup window in `bridge.cfg`:
+```ini
+remote_buffer_seconds = 10
+```
+Setting it to `0` disables both buffering and deduplication.
+
+---
+
+### 6. Protocol 1.1: Version Negotiation and the ACK Message
+
+The Remote Bridge Protocol is versioned. `HELLO` now advertises every version this bridge supports, highest first (currently `1.1,1.0`); the server picks the highest version common to both sides and echoes it in `CHALLENGE <nonce> <agreed_version>`. If there's no common version, the server replies `VERSION_REJECT <its supported versions>` and closes the connection. Protocol 1.1 is purely additive — a 1.0-only peer simply negotiates down to 1.0 and never sends or receives the messages below.
+
+*   **`ACK <net> <stn>` (protocol 1.1+):** Real Econet traffic is acknowledged at the physical link layer — when a station receives a frame it sends back a hardware-level ack. Before 1.1, that ack was purely local: if the frame had been relayed onto this bridge's wire on behalf of a remote bridge (via `OnRemotePacket`), the destination station's genuine hardware ack (observed as `TX_RESULT OK`) was never reported back to whichever bridge originally sent the `SEND`. `ACK <net> <stn>` closes that gap: once a relayed packet is successfully delivered onto the local wire, this bridge sends `ACK <dstNet> <dstStn>` back over the exact same connection the triggering `SEND` arrived on. `<net> <stn>` are unsigned decimal integers identifying the station that was just delivered to — there's no payload and no correlation to a specific prior `SEND` by ID.
+*   **Receiving `ACK`:** This bridge has no application layer of its own waiting on delivery confirmations (no file server, no block-transfer state machine) — a received `ACK` is parsed, logged, and otherwise not acted on. Malformed `ACK` lines (wrong field count, non-numeric fields) are logged and discarded without closing the connection, the same tolerance given to a malformed `SEND`.
+*   **Single-hop only:** an `ACK` is never forwarded on to a third connection.
+
+---
+
+## Piconet Firmware Requirement
+
+This bridge requires **Piconet firmware version `2.1.0` or greater**. As of writing, this version has not yet been merged upstream and is only available from the fork at [github.com/johnhomelan/piconet](https://github.com/johnhomelan/piconet) — check [github.com/jprayner/piconet](https://github.com/jprayner/piconet) (the upstream project) for whether it has since been merged there.
+
+That release added support for overriding the source station and network on a per-packet basis via the `TX` command. Without it, every packet this bridge relays from a remote bridge onto the local physical Econet would be stamped with the bridge's own configured station (and network `0`) as its source, rather than the packet's true remote origin — breaking replies and confusing any station trying to identify who actually sent it.
+
+On startup, `RouterEngine.Start()` queries the board with `STATUS` and checks the reported firmware version before doing anything else (see `bridge/version.go`). If the board is running an older firmware version, the bridge logs a descriptive error naming the missing feature, the version required, and where to fetch an update, then exits rather than running with broken source addressing.
+
+---
+
 ## Codebase Structure
 
 The application is structured into highly modular packages:
@@ -66,16 +113,18 @@ The application is structured into highly modular packages:
 │   ├── config.go       # Parses config files supporting "piconet_xxx", "server", and "client" directives.
 │   └── config_test.go  # Validates configuration correctness.
 ├── bridge/
-│   ├── connection.go   # TCP session handling, line parsing, and HMAC-SHA256 handshake.
-│   ├── client.go       # Reconnecting TCP client connector.
-│   ├── server.go       # Multi-client TCP server listener.
 │   ├── router.go       # Piconet serial protocol transceiver and router.
-│   ├── connection_test.go # Integration tests for TCP handshake and routing.
+│   ├── buffer.go       # Per-network outage buffering and retry deduplication.
+│   ├── version.go      # Piconet firmware version gate (see Piconet Firmware Requirement above).
+│   ├── version_test.go # Tests for firmware version parsing/comparison.
+│   ├── buffer_test.go  # Tests for outage buffering and dedup semantics.
 │   └── router_test.go  # Mocked tests verifying serial line parsing and packet bridging.
 ├── bridge.cfg          # Sample configuration file.
 ├── Makefile            # Project compilation targets.
 └── main.go             # Entrypoint managing signal handling and initialization.
 ```
+
+The TCP session handling itself — `Connection`, `Client`, `Server` (line parsing, HMAC-SHA256 handshake, protocol version negotiation, and heartbeat) — lives in [johnhomelan/remote-bridge-protocol](https://github.com/johnhomelan/remote-bridge-protocol)'s `bridge` package, imported here under the `protocol` alias (`bridge/router.go`'s own package is also named `bridge`, hence the alias).
 
 ---
 
@@ -128,6 +177,7 @@ piconet_baud = 115200
 local_net = 1
 bridge_station = 128
 piconet_mode = LISTEN
+remote_buffer_seconds = 10
 
 # Start a TCP listener for inbound remote connections (port, shared secret, networks we host)
 server 9999 secretKey123 1
@@ -173,13 +223,18 @@ A robust test suite is included to guarantee complete correctness of all configu
 1.  **Configuration Verification (`config/config_test.go`):**
     *   Verifies correct mapping of `piconet_device`, `piconet_baud`, `local_net`, `bridge_station`, and `piconet_mode`.
     *   Validates parsing of servers and clients.
-2.  **TCP Protocol Connection & Handshake (`bridge/connection_test.go`):**
-    *   Uses duplex pipes (`net.Pipe()`) to mock a full TCP client-server session.
-    *   Asserts mutual semantic-version handshaking, HMAC-SHA256 nonces, peer network registration, and packet transmission over TCP.
-3.  **Serial Protocol Parser & Router (`bridge/router_test.go`):**
+2.  **Serial Protocol Parser & Router (`bridge/router_test.go`):**
     *   Mocks remote TCP connections and serial lines.
     *   Simulates the board sending events: `RX_TRANSMIT`, `RX_BROADCAST`, `STATUS`, and `TX_RESULT`.
     *   Asserts that base64-encoded serial lines are decoded correctly, mapped, and bridged to corresponding TCP routes.
+    *   Covers buffering a packet when a destination network has no route, flushing buffered packets in order once the route is (re)registered — including via a brand-new connection object, as happens on reconnect — and dropping packets that outlive `remote_buffer_seconds`.
+    *   Covers `ACK` being sent back over the originating connection after a successful delivery, suppressed on a connection that negotiated only 1.0, and never sent after a failed delivery.
+3.  **Outage Buffering & Deduplication (`bridge/buffer_test.go`):**
+    *   Exercises the `packetWindow` primitive directly: replacing a duplicate entry and moving it to the end of the queue, expiring stale entries, and flushing in FIFO order.
+4.  **Piconet Firmware Version Gate (`bridge/version_test.go`):**
+    *   Tests for firmware version parsing/comparison (see [Piconet Firmware Requirement](#piconet-firmware-requirement) above).
+
+Handshake, protocol version negotiation, `ACK` relay framing, and `PING`/`PONG` heartbeat correctness are covered by [johnhomelan/remote-bridge-protocol](https://github.com/johnhomelan/remote-bridge-protocol)'s own test suite, not duplicated here.
 
 Run the test suite:
 ```bash

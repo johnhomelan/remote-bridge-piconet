@@ -30,6 +30,12 @@ type Config struct {
 	PiconetMode   string // "LISTEN" or "MONITOR"
 	Servers       []ServerConfig
 	Clients       []ClientConfig
+
+	// RemoteBufferSeconds is how long (in seconds) a packet destined for a network whose
+	// remote bridge connection is currently down is held before being dropped as stale, and
+	// how long a recently-forwarded packet is remembered to suppress an exact duplicate
+	// retry while the connection is up. 0 disables buffering/dedup.
+	RemoteBufferSeconds int
 }
 
 func ParseConfig(path string) (*Config, error) {
@@ -40,11 +46,12 @@ func ParseConfig(path string) (*Config, error) {
 	defer file.Close()
 
 	cfg := &Config{
-		PiconetDevice: "",
-		PiconetBaud:   115200,
-		LocalNet:      1,
-		BridgeStation: 128,
-		PiconetMode:   "LISTEN",
+		PiconetDevice:       "",
+		PiconetBaud:         115200,
+		LocalNet:            1,
+		BridgeStation:       128,
+		PiconetMode:         "LISTEN",
+		RemoteBufferSeconds: 10,
 	}
 
 	scanner := bufio.NewScanner(file)
@@ -96,6 +103,15 @@ func ParseConfig(path string) (*Config, error) {
 					return nil, fmt.Errorf("line %d: invalid piconet_mode '%s' (must be LISTEN or MONITOR)", lineNum, val)
 				}
 				cfg.PiconetMode = mode
+			case "remote_buffer_seconds":
+				secs, err := strconv.Atoi(val)
+				if err != nil {
+					return nil, fmt.Errorf("line %d: invalid remote_buffer_seconds: %v", lineNum, err)
+				}
+				if secs < 0 {
+					return nil, fmt.Errorf("line %d: remote_buffer_seconds must be >= 0", lineNum)
+				}
+				cfg.RemoteBufferSeconds = secs
 			default:
 				return nil, fmt.Errorf("line %d: unknown config key %s", lineNum, key)
 			}

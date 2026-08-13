@@ -13,6 +13,7 @@ piconet_baud = 115200
 local_net = 1
 bridge_station = 128
 piconet_mode = LISTEN
+remote_buffer_seconds = 30
 
 server 9999 secret123 1,2
 client 192.168.1.50:9999 secret456 3,4
@@ -48,6 +49,9 @@ client 192.168.1.50:9999 secret456 3,4
 	if cfg.PiconetMode != "LISTEN" {
 		t.Errorf("Expected piconet_mode LISTEN, got %s", cfg.PiconetMode)
 	}
+	if cfg.RemoteBufferSeconds != 30 {
+		t.Errorf("Expected remote_buffer_seconds 30, got %d", cfg.RemoteBufferSeconds)
+	}
 
 	if len(cfg.Servers) != 1 {
 		t.Errorf("Expected 1 server, got %d", len(cfg.Servers))
@@ -64,6 +68,60 @@ client 192.168.1.50:9999 secret456 3,4
 		c := cfg.Clients[0]
 		if c.Host != "192.168.1.50" || c.Port != 9999 || c.Secret != "secret456" || len(c.MyNetworks) != 2 || c.MyNetworks[0] != 3 || c.MyNetworks[1] != 4 {
 			t.Errorf("Unexpected client config: %+v", c)
+		}
+	}
+}
+
+func TestParseConfigRemoteBufferSecondsDefault(t *testing.T) {
+	content := `
+piconet_device = /dev/ttyACM0
+local_net = 1
+bridge_station = 128
+piconet_mode = LISTEN
+`
+	tmpfile, err := os.CreateTemp("", "bridge_test*.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpfile.Name())
+
+	if _, err := tmpfile.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	tmpfile.Close()
+
+	cfg, err := ParseConfig(tmpfile.Name())
+	if err != nil {
+		t.Fatalf("Failed to parse config: %v", err)
+	}
+
+	if cfg.RemoteBufferSeconds != 10 {
+		t.Errorf("Expected default remote_buffer_seconds 10, got %d", cfg.RemoteBufferSeconds)
+	}
+}
+
+func TestParseConfigInvalidRemoteBufferSeconds(t *testing.T) {
+	cases := []string{
+		"remote_buffer_seconds = notanumber",
+		"remote_buffer_seconds = -5",
+	}
+
+	for _, badLine := range cases {
+		content := "local_net = 1\nbridge_station = 128\npiconet_mode = LISTEN\n" + badLine + "\n"
+
+		tmpfile, err := os.CreateTemp("", "bridge_test*.cfg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tmpfile.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		tmpfile.Close()
+
+		_, err = ParseConfig(tmpfile.Name())
+		os.Remove(tmpfile.Name())
+		if err == nil {
+			t.Errorf("expected error parsing config with %q, got nil", badLine)
 		}
 	}
 }

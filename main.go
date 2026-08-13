@@ -7,6 +7,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	protocol "github.com/johnhomelan/remote-bridge-protocol/bridge"
+
 	"remote-bridge-piconet/bridge"
 	"remote-bridge-piconet/config"
 )
@@ -30,9 +32,9 @@ func main() {
 	router := bridge.NewRouterEngine(cfg)
 
 	// 3. Instantiate and start Remote Bridge TCP Servers
-	var servers []*bridge.Server
+	var servers []*protocol.Server
 	for _, sc := range cfg.Servers {
-		srv := bridge.NewServer(sc.Port, sc.Secret, sc.MyNetworks, router)
+		srv := protocol.NewServer(sc.Port, sc.Secret, sc.MyNetworks, router)
 		if err := srv.Start(); err != nil {
 			log.Fatalf("Failed to start RemoteBridge server on port %d: %v", sc.Port, err)
 		}
@@ -40,9 +42,9 @@ func main() {
 	}
 
 	// 4. Instantiate and start Remote Bridge TCP Clients
-	var clients []*bridge.Client
+	var clients []*protocol.Client
 	for _, cc := range cfg.Clients {
-		cli := bridge.NewClient(cc.Host, cc.Port, cc.Secret, cc.MyNetworks, router)
+		cli := protocol.NewClient(cc.Host, cc.Port, cc.Secret, cc.MyNetworks, router)
 		cli.Start()
 		clients = append(clients, cli)
 	}
