@@ -34,8 +34,7 @@ COPY --from=builder /app/remote-bridge-piconet /usr/bin/remote-bridge-piconet
 # Copy default config file
 COPY --from=builder /app/bridge.cfg /etc/remote-bridge-piconet/bridge.cfg
 
-# Expose default Remote Bridge TCP port
-EXPOSE 8765
+# This bridge is client-only: it dials out to a Remote Bridge server, so no port is exposed.
 
 # Set entrypoint
 ENTRYPOINT ["/usr/bin/remote-bridge-piconet", "-config", "/etc/remote-bridge-piconet/bridge.cfg"]

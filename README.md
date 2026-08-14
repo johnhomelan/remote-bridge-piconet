@@ -110,7 +110,7 @@ The application is structured into highly modular packages:
 ```
 .
 ├── config/
-│   ├── config.go       # Parses config files supporting "piconet_xxx", "server", and "client" directives.
+│   ├── config.go       # Parses config files supporting "piconet_xxx" and "client" directives (this bridge is client-only).
 │   └── config_test.go  # Validates configuration correctness.
 ├── bridge/
 │   ├── router.go       # Piconet serial protocol transceiver and router.
@@ -124,7 +124,7 @@ The application is structured into highly modular packages:
 └── main.go             # Entrypoint managing signal handling and initialization.
 ```
 
-The TCP session handling itself — `Connection`, `Client`, `Server` (line parsing, HMAC-SHA256 handshake, protocol version negotiation, and heartbeat) — lives in [johnhomelan/remote-bridge-protocol](https://github.com/johnhomelan/remote-bridge-protocol)'s `bridge` package, imported here under the `protocol` alias (`bridge/router.go`'s own package is also named `bridge`, hence the alias).
+The TCP session handling itself — `Connection`, `Client` (line parsing, HMAC-SHA256 handshake, protocol version negotiation, and heartbeat) — lives in [johnhomelan/remote-bridge-protocol](https://github.com/johnhomelan/remote-bridge-protocol)'s `bridge` package, imported here under the `protocol` alias (`bridge/router.go`'s own package is also named `bridge`, hence the alias). This bridge is client-only: it never instantiates that package's `Server` type, so it never listens for incoming Remote Bridge connections — it only dials out to a Remote Bridge server such as `aun-filestored` or [remote-bridge-hub](https://github.com/johnhomelan/remote-bridge-hub).
 
 ---
 
@@ -179,10 +179,9 @@ bridge_station = 128
 piconet_mode = LISTEN
 remote_buffer_seconds = 10
 
-# Start a TCP listener for inbound remote connections (port, shared secret, networks we host)
-server 9999 secretKey123 1
-
-# Connect to other remote bridges (host:port, shared secret, networks they host)
+# This bridge is client-only — it never listens for inbound connections. Connect to a
+# Remote Bridge server such as aun-filestored or remote-bridge-hub (host:port, shared secret,
+# networks they host):
 client 192.168.1.100:9999 secretKey123 2
 ```
 
@@ -210,9 +209,9 @@ You can build and deploy the bridge inside a lightweight Docker container. A mul
       --name econet-bridge \
       --device=/dev/ttyACM0:/dev/ttyACM0 \
       -v $(pwd)/bridge.cfg:/etc/remote-bridge-piconet/bridge.cfg:ro \
-      -p 8765:8765 \
       remote-bridge-piconet
     ```
+    No port mapping is needed — this bridge is client-only and never listens for inbound connections.
 
 ---
 
@@ -222,7 +221,7 @@ A robust test suite is included to guarantee complete correctness of all configu
 
 1.  **Configuration Verification (`config/config_test.go`):**
     *   Verifies correct mapping of `piconet_device`, `piconet_baud`, `local_net`, `bridge_station`, and `piconet_mode`.
-    *   Validates parsing of servers and clients.
+    *   Validates parsing of `client` entries, and that a `server` directive is rejected since this bridge is client-only.
 2.  **Serial Protocol Parser & Router (`bridge/router_test.go`):**
     *   Mocks remote TCP connections and serial lines.
     *   Simulates the board sending events: `RX_TRANSMIT`, `RX_BROADCAST`, `STATUS`, and `TX_RESULT`.

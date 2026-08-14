@@ -15,7 +15,6 @@ bridge_station = 128
 piconet_mode = LISTEN
 remote_buffer_seconds = 30
 
-server 9999 secret123 1,2
 client 192.168.1.50:9999 secret456 3,4
 `
 	tmpfile, err := os.CreateTemp("", "bridge_test*.cfg")
@@ -51,15 +50,6 @@ client 192.168.1.50:9999 secret456 3,4
 	}
 	if cfg.RemoteBufferSeconds != 30 {
 		t.Errorf("Expected remote_buffer_seconds 30, got %d", cfg.RemoteBufferSeconds)
-	}
-
-	if len(cfg.Servers) != 1 {
-		t.Errorf("Expected 1 server, got %d", len(cfg.Servers))
-	} else {
-		s := cfg.Servers[0]
-		if s.Port != 9999 || s.Secret != "secret123" || len(s.MyNetworks) != 2 || s.MyNetworks[0] != 1 || s.MyNetworks[1] != 2 {
-			t.Errorf("Unexpected server config: %+v", s)
-		}
 	}
 
 	if len(cfg.Clients) != 1 {
@@ -123,5 +113,24 @@ func TestParseConfigInvalidRemoteBufferSeconds(t *testing.T) {
 		if err == nil {
 			t.Errorf("expected error parsing config with %q, got nil", badLine)
 		}
+	}
+}
+
+func TestParseConfigRejectsServerDirective(t *testing.T) {
+	content := "local_net = 1\nbridge_station = 128\npiconet_mode = LISTEN\nserver 9999 secret123 1\n"
+
+	tmpfile, err := os.CreateTemp("", "bridge_test*.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpfile.Name())
+
+	if _, err := tmpfile.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	tmpfile.Close()
+
+	if _, err := ParseConfig(tmpfile.Name()); err == nil {
+		t.Fatal("expected ParseConfig to reject a 'server' directive, got nil error")
 	}
 }

@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- Server role: this bridge is now client-only. The `server` config directive, `ServerConfig`,
+  and the `protocol.Server` wiring in `main.go` have been removed; a `server` line in
+  `bridge.cfg` is now a config error rather than being silently accepted. To connect this
+  bridge to a network, point a `client` entry at a Remote Bridge server such as
+  `aun-filestored` or `remote-bridge-hub`.
+
 ### Added
 
 - Per-network packet buffering: Econet packets destined for a remote network whose bridge

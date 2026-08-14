@@ -9,12 +9,6 @@ import (
 	"strings"
 )
 
-type ServerConfig struct {
-	Port       int
-	Secret     string
-	MyNetworks []int
-}
-
 type ClientConfig struct {
 	Host       string
 	Port       int
@@ -28,7 +22,6 @@ type Config struct {
 	LocalNet      int
 	BridgeStation int
 	PiconetMode   string // "LISTEN" or "MONITOR"
-	Servers       []ServerConfig
 	Clients       []ClientConfig
 
 	// RemoteBufferSeconds is how long (in seconds) a packet destined for a network whose
@@ -58,7 +51,7 @@ func ParseConfig(path string) (*Config, error) {
 	lineNum := 0
 
 	// Regex patterns
-	serverRegex := regexp.MustCompile(`(?i)^server\s+(\d+)\s+(\S+)\s+([\d,]+)`)
+	serverRegex := regexp.MustCompile(`(?i)^server\s+`)
 	clientRegex := regexp.MustCompile(`(?i)^client\s+([^:\s]+):(\d+)\s+(\S+)\s+([\d,]+)`)
 
 	for scanner.Scan() {
@@ -118,15 +111,8 @@ func ParseConfig(path string) (*Config, error) {
 			continue
 		}
 
-		if m := serverRegex.FindStringSubmatch(line); m != nil {
-			port, _ := strconv.Atoi(m[1])
-			secret := m[2]
-			var nets []int
-			for _, ns := range strings.Split(m[3], ",") {
-				n, _ := strconv.Atoi(ns)
-				nets = append(nets, n)
-			}
-			cfg.Servers = append(cfg.Servers, ServerConfig{Port: port, Secret: secret, MyNetworks: nets})
+		if serverRegex.MatchString(line) {
+			return nil, fmt.Errorf("line %d: 'server' directive is not supported — this bridge is client-only and cannot accept incoming connections: %s", lineNum, line)
 		} else if m := clientRegex.FindStringSubmatch(line); m != nil {
 			host := m[1]
 			port, _ := strconv.Atoi(m[2])
