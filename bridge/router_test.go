@@ -491,7 +491,7 @@ func TestOnRemotePacketPreservesTrueSourceStationAndNetwork(t *testing.T) {
 	_, cliConn := net.Pipe()
 	defer cliConn.Close()
 	conn := protocol.NewConnection(cliConn, "secret", nil, newMockRouter())
-	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"))
+	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"), nil)
 
 	// The bridge must stamp the packet on the physical wire with its true remote origin
 	// (network 3, station 20), not the bridge's own configured station/network 0.
@@ -527,12 +527,89 @@ func TestOnRemotePacketSendsAckAfterSuccessfulDelivery(t *testing.T) {
 		}
 	}()
 
-	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"))
+	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"), nil)
 
 	select {
 	case msg := <-receivedChan:
 		if strings.TrimSpace(msg) != "ACK 1 128" {
 			t.Errorf("expected ACK 1 128 (the delivered station), got %q", msg)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timeout waiting for ACK after successful delivery")
+	}
+}
+
+func TestOnRemotePacketEchoesSeqOnAckAfterSuccessfulDelivery(t *testing.T) {
+	cfg := &config.Config{LocalNet: 1, BridgeStation: 128, PiconetMode: "LISTEN"}
+	router := NewRouterEngine(cfg)
+
+	mockPort := &mockSerialPort{}
+	router.serialPort = mockPort
+	mockPort.onWrite = func(string) {
+		router.txResultChan <- "TX_RESULT OK"
+	}
+
+	srvConn, cliConn := net.Pipe()
+	defer srvConn.Close()
+	defer cliConn.Close()
+	conn := protocol.NewConnection(cliConn, "secret", nil, newMockRouter())
+	conn.ProtocolVersion = "1.2"
+	go conn.RunWriter()
+
+	receivedChan := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 1024)
+		n, err := srvConn.Read(buf)
+		if err == nil {
+			receivedChan <- string(buf[:n])
+		}
+	}()
+
+	seq := 42
+	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"), &seq)
+
+	select {
+	case msg := <-receivedChan:
+		if strings.TrimSpace(msg) != "ACK 1 128 42" {
+			t.Errorf("expected ACK 1 128 42 (seq echoed back unchanged), got %q", msg)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timeout waiting for ACK after successful delivery")
+	}
+}
+
+func TestOnRemotePacketSendsAckWithNoSeqWhenSeqIsNil(t *testing.T) {
+	cfg := &config.Config{LocalNet: 1, BridgeStation: 128, PiconetMode: "LISTEN"}
+	router := NewRouterEngine(cfg)
+
+	mockPort := &mockSerialPort{}
+	router.serialPort = mockPort
+	mockPort.onWrite = func(string) {
+		router.txResultChan <- "TX_RESULT OK"
+	}
+
+	srvConn, cliConn := net.Pipe()
+	defer srvConn.Close()
+	defer cliConn.Close()
+	conn := protocol.NewConnection(cliConn, "secret", nil, newMockRouter())
+	conn.ProtocolVersion = "1.2"
+	go conn.RunWriter()
+
+	receivedChan := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 1024)
+		n, err := srvConn.Read(buf)
+		if err == nil {
+			receivedChan <- string(buf[:n])
+		}
+	}()
+
+	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"), nil)
+
+	select {
+	case msg := <-receivedChan:
+		if strings.TrimSpace(msg) != "ACK 1 128" {
+			t.Errorf("expected ACK 1 128 with no seq field (nil seq in -> nil seq out), got %q", msg)
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("timeout waiting for ACK after successful delivery")
@@ -565,7 +642,7 @@ func TestOnRemotePacketDoesNotSendAckWhenNegotiatedVersionIsOnePointZero(t *test
 		}
 	}()
 
-	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"))
+	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"), nil)
 
 	select {
 	case msg := <-receivedChan:
@@ -604,7 +681,7 @@ func TestOnRemotePacketDoesNotSendAckAfterFailedDelivery(t *testing.T) {
 	// OnRemotePacket is synchronous - by the time it returns, all 5 retries (~4.5s of
 	// backoff) have already completed, so only a short post-return window is needed to
 	// confirm nothing was ever sent.
-	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"))
+	router.OnRemotePacket(conn, 1, 128, 3, 20, 99, 143, []byte("hello"), nil)
 
 	select {
 	case msg := <-receivedChan:

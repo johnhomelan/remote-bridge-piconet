@@ -21,6 +21,7 @@ type packetInfo struct {
 	srcNet, srcStn int
 	port, flags    int
 	data           []byte
+	seq            *int
 }
 
 func newMockRouter() *mockRouter {
@@ -29,7 +30,7 @@ func newMockRouter() *mockRouter {
 	}
 }
 
-func (m *mockRouter) OnRemotePacket(conn *protocol.Connection, dstNet, dstStn, srcNet, srcStn int, port, flags int, data []byte) {
+func (m *mockRouter) OnRemotePacket(conn *protocol.Connection, dstNet, dstStn, srcNet, srcStn int, port, flags int, data []byte, seq *int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.packets = append(m.packets, packetInfo{
@@ -37,10 +38,11 @@ func (m *mockRouter) OnRemotePacket(conn *protocol.Connection, dstNet, dstStn, s
 		srcNet: srcNet, srcStn: srcStn,
 		port: port, flags: flags,
 		data: data,
+		seq:  seq,
 	})
 }
 
-func (m *mockRouter) OnRemoteAck(net, stn int) {}
+func (m *mockRouter) OnRemoteAck(net, stn int, seq *int) {}
 
 func (m *mockRouter) RegisterRemoteNetworks(conn *protocol.Connection, nets []int) {
 	m.mu.Lock()

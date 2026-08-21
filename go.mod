@@ -3,7 +3,7 @@ module remote-bridge-piconet
 go 1.25.8
 
 require (
-	github.com/johnhomelan/remote-bridge-protocol v1.1.0
+	github.com/johnhomelan/remote-bridge-protocol v1.2.0
 	go.bug.st/serial v1.8.0
 )
 

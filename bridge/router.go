@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,7 +105,7 @@ func (r *RouterEngine) RegisterRemoteNetworks(conn *protocol.Connection, nets []
 			log.Printf("Router: Flushing buffered packet (%d.%d -> %d.%d, ctrl=%d) queued %v ago for now-restored network %d",
 				pkt.key.srcNet, pkt.key.srcStn, pkt.key.dstNet, pkt.key.dstStn, pkt.key.ctrl,
 				now.Sub(pkt.queuedAt).Round(time.Millisecond), job.net)
-			conn.SendPacket(pkt.key.dstNet, pkt.key.dstStn, pkt.key.srcNet, pkt.key.srcStn, pkt.key.port, pkt.key.ctrl, pkt.data)
+			conn.SendPacket(pkt.key.dstNet, pkt.key.dstStn, pkt.key.srcNet, pkt.key.srcStn, pkt.key.port, pkt.key.ctrl, pkt.data, nil)
 		}
 	}
 }
@@ -462,7 +463,7 @@ func (r *RouterEngine) handleBroadcastFrame(frame []byte) {
 
 	log.Printf("Router [BROADCAST]: Bridging physical broadcast from %d.%d to %d remote networks", srcNet, srcStn, len(conns))
 	for _, conn := range conns {
-		conn.SendPacket(toNet, toStn, srcNet, srcStn, port, ctrl, payload)
+		conn.SendPacket(toNet, toStn, srcNet, srcStn, port, ctrl, payload, nil)
 	}
 }
 
@@ -516,7 +517,7 @@ func (r *RouterEngine) routeOrBuffer(logPrefix string, toStn, toNet, srcStn, src
 	}
 
 	log.Printf("%s: Bridging physical packet (%d.%d -> %d.%d) to remote TCP bridge", logPrefix, srcNet, srcStn, toNet, toStn)
-	remoteConn.SendPacket(toNet, toStn, srcNet, srcStn, port, ctrl, payload)
+	remoteConn.SendPacket(toNet, toStn, srcNet, srcStn, port, ctrl, payload, nil)
 }
 
 // OnRemotePacket is called when a packet is received from a remote TCP bridge.
@@ -524,7 +525,7 @@ func (r *RouterEngine) routeOrBuffer(logPrefix string, toStn, toNet, srcStn, src
 // *protocol.Connection the triggering SEND arrived on - once delivery succeeds (a genuine hardware-level
 // ack from the destination station, observed via TX_RESULT OK), an ACK is relayed back over
 // that same connection (protocol 1.1+; see Connection.SendAck).
-func (r *RouterEngine) OnRemotePacket(conn *protocol.Connection, dstNet, dstStn, srcNet, srcStn int, port, flags int, data []byte) {
+func (r *RouterEngine) OnRemotePacket(conn *protocol.Connection, dstNet, dstStn, srcNet, srcStn int, port, flags int, data []byte, seq *int) {
 	log.Printf("Router: Inbound remote packet (%d.%d -> %d.%d) destined for local network", srcNet, srcStn, dstNet, dstStn)
 
 	// Since we are sending to the local network, we transmit it over serial
@@ -536,7 +537,11 @@ func (r *RouterEngine) OnRemotePacket(conn *protocol.Connection, dstNet, dstStn,
 		err := r.transmitPacket(dstStn, dstNet, srcStn, srcNet, flags, port, data)
 		if err == nil {
 			log.Printf("Router: Successfully transmitted packet (%d.%d -> %d.%d) on local network (attempt %d)", srcNet, srcStn, dstNet, dstStn, attempt)
-			conn.SendAck(dstNet, dstStn)
+			// Echo the originating peer's own sequence number back
+			// unchanged (protocol 1.2+; nil on a 1.0/1.1 connection or if
+			// the peer had none to offer) - never substitute a
+			// locally-generated one.
+			conn.SendAck(dstNet, dstStn, seq)
 			return
 		}
 
@@ -559,8 +564,16 @@ func (r *RouterEngine) OnRemotePacket(conn *protocol.Connection, dstNet, dstStn,
 // accepting and logging it is the full extent of conformance required,
 // and it is never forwarded onward to another connection (relaying is
 // single-hop only).
-func (r *RouterEngine) OnRemoteAck(ackNet, ackStn int) {
-	log.Printf("Router: Received ACK %d %d relayed from RemoteBridge peer", ackNet, ackStn)
+func (r *RouterEngine) OnRemoteAck(ackNet, ackStn int, seq *int) {
+	log.Printf("Router: Received ACK %d %d (seq %s) relayed from RemoteBridge peer", ackNet, ackStn, formatSeq(seq))
+}
+
+// formatSeq renders a possibly-nil protocol 1.2+ sequence number for logging.
+func formatSeq(seq *int) string {
+	if seq == nil {
+		return "none"
+	}
+	return strconv.Itoa(*seq)
 }
 
 func (r *RouterEngine) transmitPacket(station, network, srcStation, srcNetwork, control, port int, data []byte) error {
